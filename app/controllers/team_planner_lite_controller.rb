@@ -139,12 +139,39 @@ class TeamPlannerLiteController < ApplicationController
         style="grid-column:#{col_a}/#{col_b}">
         <span class="tpl-bar" style="background:#{c}"></span>#{milestone}
         <span class="tpl-type" style="color:#{c}">#{h(wp.type&.name.to_s.upcase)}</span>
-        <span class="tpl-subj">#{h(wp.subject)}</span></a>)
+        <span class="tpl-subj">#{h(wp.subject)}</span>#{hours_badge(wp)}</a>)
   end
 
   def chip(wp)
     %(<a class="tpl-chip" draggable="true" data-wp="#{wp.id}" href="#{wp_href(wp)}"
-        style="border-left:3px solid #{color(wp)}" title="#{wp_title(wp)}">##{wp.id} #{h(wp.subject)}</a>)
+        style="border-left:3px solid #{color(wp)}" title="#{wp_title(wp)}">##{wp.id} #{h(wp.subject)}#{hours_suffix(wp)}</a>)
+  end
+
+  def fmt_h(hours)
+    hours % 1 == 0 ? hours.to_i : hours.round(1)
+  end
+
+  def hours_badge(wp)
+    hrs = wp.estimated_hours.to_f
+    hrs.positive? ? %(<span class="tpl-hrs">#{fmt_h(hrs)}h</span>) : ""
+  end
+
+  def hours_suffix(wp)
+    hrs = wp.estimated_hours.to_f
+    hrs.positive? ? " &middot; #{fmt_h(hrs)}h" : ""
+  end
+
+  # Share of the estimate falling inside the visible window: a work package
+  # only partially in view contributes proportionally to its visible days.
+  def prorated_hours(wp, clamped_start, clamped_end)
+    est = wp.estimated_hours.to_f
+    return 0.0 unless est.positive?
+
+    s = wp.start_date || wp.due_date
+    e = wp.due_date || wp.start_date
+    total_days = (e - s).to_i + 1
+    visible_days = (clamped_end - clamped_start).to_i + 1
+    est * visible_days / total_days
   end
 
   def day_bg
@@ -170,11 +197,11 @@ class TeamPlannerLiteController < ApplicationController
     end
   end
 
-  def row_stats(wps, cards_count)
-    hours = wps.sum { |wp| wp.estimated_hours.to_f }
+  def row_stats(wps, cards_count, window_hours)
     undated = wps.size - cards_count
-    parts = ["#{wps.size} open"]
-    parts << "#{hours.round}h est." if hours.positive?
+    parts = []
+    parts << %(<b title="Estimated hours falling within the visible days (items partially in view count proportionally)">#{window_hours.round >= 1 ? window_hours.round : '&lt;1'}h in view</b>) if window_hours.positive?
+    parts << "#{wps.size} open"
     parts << "#{undated} undated" if undated.positive?
     parts.join(" &middot; ")
   end
@@ -192,16 +219,22 @@ class TeamPlannerLiteController < ApplicationController
     body = rows.map do |uid, name, uhref|
       wps = by_assignee[uid] || []
       cards, chips = [], []
+      window_hours = 0.0
       wps.each do |wp|
         sp = span(wp)
-        sp ? cards << card(wp, *sp) : chips << chip(wp)
+        if sp
+          cards << card(wp, *sp)
+          window_hours += prorated_hours(wp, *sp)
+        else
+          chips << chip(wp)
+        end
       end
       next nil if wps.empty? && uid.nil?
 
       %(<div class="tpl-row" data-user="#{uid}" data-uhref="#{uhref}">
           <div class="tpl-name">#{avatar(uid, name)}
             <div class="tpl-who"><span class="tpl-nm">#{h(name)}</span>
-            <span class="tpl-count">#{row_stats(wps, cards.size)}</span></div>
+            <span class="tpl-count">#{row_stats(wps, cards.size, window_hours)}</span></div>
           </div>
           <div class="tpl-lane">
             <div class="tpl-grid" style="background-image:#{day_bg}">#{cards.join}</div>
@@ -248,6 +281,8 @@ class TeamPlannerLiteController < ApplicationController
         .tpl-who{min-width:0}
         .tpl-nm{display:block;font-weight:600;font-size:13px;color:#333;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
         .tpl-count{display:block;color:#8b949e;font-size:11px;margin-top:1px}
+        .tpl-count b{color:#1A5A96;font-weight:700}
+        .tpl-hrs{margin-left:auto;flex:none;font-size:9px;font-weight:700;color:#556;background:#eef1f5;border-radius:3px;padding:1px 4px}
         .tpl-av{width:30px;height:30px;border-radius:50%;color:#fff;display:flex;align-items:center;justify-content:center;
                 font-size:11px;font-weight:700;flex:none;background-size:cover;background-position:center}
         .tpl-av.has-img{color:transparent}
