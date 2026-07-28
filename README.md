@@ -109,3 +109,8 @@ it also funds OpenProject's development.
 ## License
 
 GPL-3.0, same as OpenProject. See [LICENSE](LICENSE).
+
+This is an independent community plugin. It is not affiliated with, endorsed
+by, or supported by OpenProject GmbH. "OpenProject" is a trademark of
+OpenProject GmbH; the name is used here only to indicate compatibility, per
+the standard `openproject-*` plugin gem naming convention.
