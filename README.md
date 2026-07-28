@@ -15,7 +15,12 @@ Enterprise team planner — no Enterprise token required, no core modifications.
   (open work package count, estimated hours, undated count) — spot who is
   overloaded and who has capacity. Data is scoped by OpenProject's normal
   visibility rules, so non-admins only see what they are allowed to see.
-- **Drag to reassign** — drop a card or chip onto another person's row.
+- **Drag and drop** — drop a card on another person's row to reassign; drop it
+  on a specific day to reschedule (duration preserved); drop an undated chip
+  on a day to schedule it. Milestones move their date.
+- **Detail side panel** — click any card to open a slide-in panel (status,
+  assignee, dates, description) without leaving the board; Cmd/Ctrl-click
+  still opens the full work-package view.
   Updates go through API v3 with your session, so work-package permissions
   are enforced server-side.
 - Prev / Today / Next navigation, weekend shading, today highlight,

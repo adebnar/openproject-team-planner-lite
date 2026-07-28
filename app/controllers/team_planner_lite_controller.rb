@@ -4,9 +4,14 @@
 #   /projects/:project_id/team_planner_lite  - per-member board for one project
 #   /team_planner_lite                       - cross-project workload board
 #
-# Drag a card (or an undated chip) onto another row to reassign it. All writes
-# go through API v3 with the user's session, so normal work-package permissions
-# apply server-side. All reads use OpenProject visibility scopes.
+# Interactions (all writes via API v3 with the user's session, so normal
+# work-package permissions apply server-side):
+#   - drag a card onto another row               -> reassign
+#   - drag a card onto a specific day of a row   -> reassign + reschedule
+#                                                   (duration preserved)
+#   - drag an undated chip onto a day            -> schedule it there
+#   - click a card/chip                          -> detail side panel (no
+#                                                   navigation away)
 class TeamPlannerLiteController < ApplicationController
   include ERB::Util
 
@@ -79,6 +84,7 @@ class TeamPlannerLiteController < ApplicationController
     end
   end
 
+  # => [[id, name, api_href], ..., [nil, "Unassigned", nil]]
   def rows
     principal_ids =
       if @mode == :project
@@ -91,7 +97,15 @@ class TeamPlannerLiteController < ApplicationController
     principals = Principal.where(id: principal_ids).to_a
     principals.reject! { |p| p.is_a?(User) && !p.active? }
     principals.sort_by! { |p| p.name.downcase }
-    principals.map { |p| [p.id, p.name] } + [[nil, "Unassigned"]]
+    principals.map { |p| [p.id, p.name, principal_href(p)] } + [[nil, "Unassigned", nil]]
+  end
+
+  def principal_href(principal)
+    case principal
+    when Group then "/api/v3/groups/#{principal.id}"
+    when PlaceholderUser then "/api/v3/placeholder_users/#{principal.id}"
+    else "/api/v3/users/#{principal.id}"
+    end
   end
 
   def span(wp)
@@ -175,7 +189,7 @@ class TeamPlannerLiteController < ApplicationController
       %(<div class="#{klass}"><span class="w">#{d.strftime('%a').upcase}</span><span class="n">#{d.day}</span></div>)
     end.join
 
-    body = rows.map do |uid, name|
+    body = rows.map do |uid, name, uhref|
       wps = by_assignee[uid] || []
       cards, chips = [], []
       wps.each do |wp|
@@ -184,7 +198,7 @@ class TeamPlannerLiteController < ApplicationController
       end
       next nil if wps.empty? && uid.nil?
 
-      %(<div class="tpl-row" data-user="#{uid}">
+      %(<div class="tpl-row" data-user="#{uid}" data-uhref="#{uhref}">
           <div class="tpl-name">#{avatar(uid, name)}
             <div class="tpl-who"><span class="tpl-nm">#{h(name)}</span>
             <span class="tpl-count">#{row_stats(wps, cards.size)}</span></div>
@@ -209,7 +223,7 @@ class TeamPlannerLiteController < ApplicationController
       <a class="button" href="#{base}?start=#{@start + DAYS}"><span class="button--text">Next &rarr;</span></a>
       <span class="tpl-range">#{@start.strftime('%b %-d')} &ndash; #{@finish.strftime('%b %-d, %Y')}</span>
       <span class="tpl-scope">#{scope_label}</span>
-      <span class="tpl-hint">Drag a card onto another row to reassign it &middot; open work packages only</span>
+      <span class="tpl-hint">Drag to reassign &middot; drop on a day to reschedule &middot; click for details</span>
     </div>)
 
     <<~HTML
@@ -253,9 +267,23 @@ class TeamPlannerLiteController < ApplicationController
         .tpl-chip{font-size:11px;background:#fff;border:1px solid #dfe3e8;border-radius:4px;padding:2px 7px;cursor:grab;
                   text-decoration:none;color:#333;box-shadow:0 1px 2px rgba(9,30,66,.06)}
         .tpl-chip:hover{box-shadow:0 2px 5px rgba(9,30,66,.15);color:#333;text-decoration:none}
+        .tpl-backdrop{position:fixed;inset:0;background:rgba(9,30,66,.3);z-index:600}
+        .tpl-panel{position:fixed;top:0;right:0;bottom:0;width:480px;max-width:92vw;background:#fff;z-index:601;
+                   box-shadow:-6px 0 24px rgba(9,30,66,.2);padding:16px 20px;overflow-y:auto;
+                   transform:translateX(100%);transition:transform .18s ease}
+        .tpl-panel.open{transform:none}
+        .tpl-panel-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+        .tpl-panel-id{font-size:12px;font-weight:700;color:#8b949e;letter-spacing:.4px;text-transform:uppercase}
+        .tpl-panel-close{border:none;background:none;font-size:26px;line-height:1;cursor:pointer;color:#556}
+        .tpl-panel-subject{font-size:18px;margin:0 0 12px;color:#222}
+        .tpl-panel-meta{display:grid;grid-template-columns:110px 1fr;gap:6px 10px;font-size:13px;margin-bottom:14px}
+        .tpl-panel-meta .k{color:#8b949e}
+        .tpl-panel-meta .v{color:#333;font-weight:500}
+        .tpl-panel-desc{border-top:1px solid #ecf0f3;padding-top:12px;font-size:13px;color:#333;margin-bottom:16px}
+        .tpl-panel-desc img{max-width:100%}
       </style>
       #{nav}
-      <div class="tpl-board">
+      <div class="tpl-board" data-start="#{@start.iso8601}" data-days="#{DAYS}">
         <div class="tpl-head"><div class="tpl-name"></div><div class="tpl-days">#{day_cells}</div></div>
         #{body}
       </div>
@@ -264,47 +292,158 @@ class TeamPlannerLiteController < ApplicationController
   end
 
   JS_SOURCE = <<~JS
-    document.addEventListener('dragstart', function (e) {
-      var c = e.target.closest && e.target.closest('[data-wp]');
-      if (c) e.dataTransfer.setData('text/wp', c.dataset.wp);
-    });
-    document.querySelectorAll('.tpl-row').forEach(function (row) {
-      row.addEventListener('dragover', function (e) { e.preventDefault(); row.classList.add('tpl-over'); });
-      row.addEventListener('dragleave', function () { row.classList.remove('tpl-over'); });
-      row.addEventListener('drop', async function (e) {
-        e.preventDefault();
-        row.classList.remove('tpl-over');
-        var id = e.dataTransfer.getData('text/wp');
-        if (!id) return;
-        var uid = row.dataset.user;
+    (function () {
+      var board = document.querySelector('.tpl-board');
+      if (!board) return;
+      var DAYS = parseInt(board.dataset.days, 10) || 14;
+      var START = board.dataset.start;
+
+      function addDays(iso, n) {
+        var d = new Date(iso + 'T00:00:00Z');
+        d.setUTCDate(d.getUTCDate() + n);
+        return d.toISOString().slice(0, 10);
+      }
+      function diffDays(a, b) {
+        return Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
+      }
+      function headers() {
+        var h = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
         var meta = document.querySelector('meta[name="csrf-token"]');
-        var headers = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
-        if (meta) headers['X-CSRF-TOKEN'] = meta.content;
-        try {
-          var wp = await fetch('/api/v3/work_packages/' + id, { credentials: 'same-origin', headers: headers })
-            .then(function (r) { return r.json(); });
-          var body = { lockVersion: wp.lockVersion,
-                       _links: { assignee: { href: uid ? '/api/v3/users/' + uid : null } } };
-          var res = await fetch('/api/v3/work_packages/' + id, {
-            method: 'PATCH', credentials: 'same-origin', headers: headers, body: JSON.stringify(body)
-          });
-          if (res.ok) { location.reload(); }
-          else { var err = await res.json(); alert('Update failed: ' + (err.message || res.status)); }
-        } catch (ex) { alert('Update failed: ' + ex); }
-      });
-    });
-    // Progressive enhancement: replace initials with real avatars where available.
-    document.querySelectorAll('.tpl-av[data-uid]').forEach(async function (el) {
-      try {
-        var r = await fetch('/api/v3/users/' + el.dataset.uid + '/avatar', { credentials: 'same-origin' });
-        if (r.ok) {
-          var b = await r.blob();
-          if (b.size > 0 && b.type.indexOf('image') === 0) {
-            el.style.backgroundImage = 'url(' + URL.createObjectURL(b) + ')';
-            el.classList.add('has-img');
-          }
+        if (meta) h['X-CSRF-TOKEN'] = meta.content;
+        return h;
+      }
+      function getWp(id) {
+        return fetch('/api/v3/work_packages/' + id, { credentials: 'same-origin', headers: headers() })
+          .then(function (r) { return r.json(); });
+      }
+      async function patchWp(id, body) {
+        var res = await fetch('/api/v3/work_packages/' + id, {
+          method: 'PATCH', credentials: 'same-origin', headers: headers(), body: JSON.stringify(body)
+        });
+        if (res.ok) { location.reload(); }
+        else {
+          var err = await res.json().catch(function () { return {}; });
+          alert('Update failed: ' + (err.message || res.status));
         }
-      } catch (ex) { /* keep initials */ }
-    });
+      }
+      function isMilestone(wp) { return Object.prototype.hasOwnProperty.call(wp, 'date'); }
+
+      // --- drag & drop: reassign (row) + reschedule (day within the grid) ---
+      document.addEventListener('dragstart', function (e) {
+        var c = e.target.closest && e.target.closest('[data-wp]');
+        if (c) e.dataTransfer.setData('text/wp', c.dataset.wp);
+      });
+      document.querySelectorAll('.tpl-row').forEach(function (row) {
+        row.addEventListener('dragover', function (e) { e.preventDefault(); row.classList.add('tpl-over'); });
+        row.addEventListener('dragleave', function () { row.classList.remove('tpl-over'); });
+        row.addEventListener('drop', async function (e) {
+          e.preventDefault();
+          row.classList.remove('tpl-over');
+          var id = e.dataTransfer.getData('text/wp');
+          if (!id) return;
+          var dayIdx = null;
+          var grid = row.querySelector('.tpl-grid');
+          if (grid) {
+            var r = grid.getBoundingClientRect();
+            if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+              dayIdx = Math.min(DAYS - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * DAYS)));
+            }
+          }
+          try {
+            var wp = await getWp(id);
+            var body = { lockVersion: wp.lockVersion,
+                         _links: { assignee: { href: row.dataset.uhref || null } } };
+            if (dayIdx !== null) {
+              var day = addDays(START, dayIdx);
+              if (isMilestone(wp)) {
+                body.date = day;
+              } else {
+                var dur = (wp.startDate && wp.dueDate) ? diffDays(wp.startDate, wp.dueDate) : 0;
+                body.startDate = day;
+                body.dueDate = addDays(day, dur);
+              }
+            }
+            await patchWp(id, body);
+          } catch (ex) { alert('Update failed: ' + ex); }
+        });
+      });
+
+      // --- detail side panel (click a card/chip; stays on the board) ---
+      var backdrop = null, panel = null;
+      function closePanel() {
+        if (panel) { panel.remove(); panel = null; }
+        if (backdrop) { backdrop.remove(); backdrop = null; }
+      }
+      function esc(s) {
+        var d = document.createElement('span');
+        d.textContent = s == null ? '' : String(s);
+        return d.innerHTML;
+      }
+      function linkTitle(wp, rel) {
+        return (wp._links && wp._links[rel] && wp._links[rel].title) || '-';
+      }
+      function hoursOf(iso) {
+        if (!iso) return null;
+        var m = iso.match(/P(?:(\\d+)D)?(?:T(?:(\\d+(?:\\.\\d+)?)H)?)?/);
+        if (!m) return null;
+        var h = (parseInt(m[1] || 0, 10) * 24) + parseFloat(m[2] || 0);
+        return h > 0 ? h : null;
+      }
+      async function openPanel(id) {
+        closePanel();
+        var wp = await getWp(id);
+        function metaRow(k, v) { return '<div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div>'; }
+        var dates = isMilestone(wp) ? esc(wp.date || '-')
+                  : esc(wp.startDate || '?') + ' &rarr; ' + esc(wp.dueDate || '?');
+        var hrs = hoursOf(wp.estimatedTime);
+        backdrop = document.createElement('div');
+        backdrop.className = 'tpl-backdrop';
+        backdrop.addEventListener('click', closePanel);
+        panel = document.createElement('div');
+        panel.className = 'tpl-panel';
+        panel.innerHTML =
+          '<div class="tpl-panel-head">' +
+            '<span class="tpl-panel-id">' + esc(linkTitle(wp, 'type')) + ' #' + esc(wp.id) + '</span>' +
+            '<button type="button" class="tpl-panel-close" title="Close">&times;</button></div>' +
+          '<h2 class="tpl-panel-subject">' + esc(wp.subject) + '</h2>' +
+          '<div class="tpl-panel-meta">' +
+            metaRow('Project', linkTitle(wp, 'project')) +
+            metaRow('Status', linkTitle(wp, 'status')) +
+            metaRow('Assignee', linkTitle(wp, 'assignee')) +
+            metaRow('Priority', linkTitle(wp, 'priority')) +
+            '<div class="k">Dates</div><div class="v">' + dates + '</div>' +
+            (hrs ? metaRow('Estimated', hrs + 'h') : '') +
+            (wp.percentageDone != null ? metaRow('% done', wp.percentageDone + '%') : '') +
+          '</div>' +
+          '<div class="tpl-panel-desc">' + ((wp.description && wp.description.html) || '<i>No description</i>') + '</div>' +
+          '<a class="button tpl-panel-open" href="/work_packages/' + esc(wp.id) + '">Open full view &rarr;</a>';
+        panel.querySelector('.tpl-panel-close').addEventListener('click', closePanel);
+        document.body.appendChild(backdrop);
+        document.body.appendChild(panel);
+        requestAnimationFrame(function () { panel.classList.add('open'); });
+      }
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePanel(); });
+      document.addEventListener('click', function (e) {
+        var a = e.target.closest && e.target.closest('.tpl-card, .tpl-chip');
+        if (!a) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+        openPanel(a.dataset.wp);
+      });
+
+      // Progressive enhancement: replace initials with real avatars where available.
+      document.querySelectorAll('.tpl-av[data-uid]').forEach(async function (el) {
+        try {
+          var r = await fetch('/api/v3/users/' + el.dataset.uid + '/avatar', { credentials: 'same-origin' });
+          if (r.ok) {
+            var b = await r.blob();
+            if (b.size > 0 && b.type.indexOf('image') === 0) {
+              el.style.backgroundImage = 'url(' + URL.createObjectURL(b) + ')';
+              el.classList.add('has-img');
+            }
+          }
+        } catch (ex) { /* keep initials */ }
+      });
+    })();
   JS
 end
