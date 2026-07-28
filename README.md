@@ -10,21 +10,27 @@ Enterprise team planner — no Enterprise token required, no core modifications.
   member, one column per day (two-week window), open work packages drawn as
   bars spanning their start–due dates. Work packages without dates appear as
   chips per person.
-- **Cross-project workload board** — `Global sidebar → Team planner (lite)`:
-  every user across all projects visible to you, with per-person stats
-  (open work package count, estimated hours, undated count) — spot who is
-  overloaded and who has capacity. Data is scoped by OpenProject's normal
-  visibility rules, so non-admins only see what they are allowed to see.
+- **Cross-project workload board** — in the global sidebar and the modules
+  drawer (the same places the Enterprise team planner appears): every user
+  across all projects visible to you, with per-person stats (open work
+  package count, estimated hours, undated count) — spot who is overloaded
+  and who has capacity. Data is scoped by OpenProject's normal visibility
+  rules, so non-admins only see what they are allowed to see.
 - **Drag and drop** — drop a card on another person's row to reassign; drop it
   on a specific day to reschedule (duration preserved); drop an undated chip
-  on a day to schedule it. Milestones move their date.
-- **Detail side panel** — click any card to open a slide-in panel (status,
-  assignee, dates, description) without leaving the board; Cmd/Ctrl-click
-  still opens the full work-package view.
-  Updates go through API v3 with your session, so work-package permissions
-  are enforced server-side.
-- Prev / Today / Next navigation, weekend shading, today highlight,
-  color-coding by work package type, click-through to the work package.
+  on a day to schedule it. Milestones move their date. Works identically on
+  both boards (document-level delegation, immune to Turbo navigation).
+- **Editable detail side panel** — click any card to open a slide-in panel
+  without leaving the board: edit subject, status, assignee (limited to the
+  project's assignable members), priority, start/due dates, and the markdown
+  description, then Save; plus read-only author, created/updated, estimated
+  and spent hours, % done, version, category, and parent. Cmd/Ctrl-click
+  still opens the full work-package view. Updates go through API v3 with
+  your session, so work-package permissions and validations are enforced
+  server-side and reported verbatim.
+- Prev / Today / Next navigation, weekend shading, today-column highlight,
+  work-package type colors from your instance configuration, member avatars,
+  sticky day header.
 
 ## Requirements
 
@@ -95,8 +101,9 @@ After restart the plugin appears under **Administration → Plugins** as
 ## Non-goals
 
 This is deliberately not a clone of the Enterprise team planner (no live
-calendar widget, no drag-to-reschedule dates, no Angular integration). If you
-need those, [buy an Enterprise license](https://www.openproject.org/enterprise-edition/) —
+calendar widget, no in-place updates without a page refresh, no Angular
+integration, no saved views). If you need those,
+[buy an Enterprise license](https://www.openproject.org/enterprise-edition/) —
 it also funds OpenProject's development.
 
 ## License
