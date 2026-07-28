@@ -8,8 +8,7 @@ module OpenProject
       include OpenProject::Plugins::ActsAsOpEngine
 
       register "openproject-team_planner_lite",
-               author_url: "https://github.com/adebnar",
-               requires: ">= 14.0.0" do
+               author_url: "https://github.com/adebnar" do
         # Project-level board (Project menu, below Work packages).
         # The controller enforces :view_work_packages itself, so the menu
         # entry skips the permission map (custom controllers are not in it).
