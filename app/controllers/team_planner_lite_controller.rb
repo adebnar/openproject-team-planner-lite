@@ -10,8 +10,8 @@
 #   - drag a card onto a specific day of a row   -> reassign + reschedule
 #                                                   (duration preserved)
 #   - drag an undated chip onto a day            -> schedule it there
-#   - click a card/chip                          -> detail side panel (no
-#                                                   navigation away)
+#   - click a card/chip                          -> editable detail side panel
+#                                                   (no navigation away)
 class TeamPlannerLiteController < ApplicationController
   include ERB::Util
 
@@ -223,7 +223,7 @@ class TeamPlannerLiteController < ApplicationController
       <a class="button" href="#{base}?start=#{@start + DAYS}"><span class="button--text">Next &rarr;</span></a>
       <span class="tpl-range">#{@start.strftime('%b %-d')} &ndash; #{@finish.strftime('%b %-d, %Y')}</span>
       <span class="tpl-scope">#{scope_label}</span>
-      <span class="tpl-hint">Drag to reassign &middot; drop on a day to reschedule &middot; click for details</span>
+      <span class="tpl-hint">Drag to reassign &middot; drop on a day to reschedule &middot; click to view/edit</span>
     </div>)
 
     <<~HTML
@@ -268,19 +268,28 @@ class TeamPlannerLiteController < ApplicationController
                   text-decoration:none;color:#333;box-shadow:0 1px 2px rgba(9,30,66,.06)}
         .tpl-chip:hover{box-shadow:0 2px 5px rgba(9,30,66,.15);color:#333;text-decoration:none}
         .tpl-backdrop{position:fixed;inset:0;background:rgba(9,30,66,.3);z-index:600}
-        .tpl-panel{position:fixed;top:0;right:0;bottom:0;width:480px;max-width:92vw;background:#fff;z-index:601;
+        .tpl-panel{position:fixed;top:0;right:0;bottom:0;width:520px;max-width:94vw;background:#fff;z-index:601;
                    box-shadow:-6px 0 24px rgba(9,30,66,.2);padding:16px 20px;overflow-y:auto;
-                   transform:translateX(100%);transition:transform .18s ease}
+                   transform:translateX(100%);transition:transform .18s ease;display:flex;flex-direction:column}
         .tpl-panel.open{transform:none}
-        .tpl-panel-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+        .tpl-panel-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex:none}
         .tpl-panel-id{font-size:12px;font-weight:700;color:#8b949e;letter-spacing:.4px;text-transform:uppercase}
         .tpl-panel-close{border:none;background:none;font-size:26px;line-height:1;cursor:pointer;color:#556}
-        .tpl-panel-subject{font-size:18px;margin:0 0 12px;color:#222}
-        .tpl-panel-meta{display:grid;grid-template-columns:110px 1fr;gap:6px 10px;font-size:13px;margin-bottom:14px}
+        .tpl-panel-body{overflow-y:auto;flex:1}
+        .tpl-panel input[type=text],.tpl-panel input[type=date],.tpl-panel select,.tpl-panel textarea{
+          width:100%;font-size:13px;padding:5px 7px;border:1px solid #ccd3da;border-radius:4px;background:#fff;color:#333;box-sizing:border-box}
+        .tpl-panel textarea{min-height:120px;font-family:inherit;resize:vertical}
+        .tpl-subject-input{font-size:15px;font-weight:600;margin-bottom:12px}
+        .tpl-panel-meta{display:grid;grid-template-columns:110px 1fr;gap:8px 10px;font-size:13px;margin-bottom:12px;align-items:center}
         .tpl-panel-meta .k{color:#8b949e}
         .tpl-panel-meta .v{color:#333;font-weight:500}
-        .tpl-panel-desc{border-top:1px solid #ecf0f3;padding-top:12px;font-size:13px;color:#333;margin-bottom:16px}
-        .tpl-panel-desc img{max-width:100%}
+        .tpl-panel-sec{font-size:11px;font-weight:700;letter-spacing:.5px;color:#8b949e;text-transform:uppercase;
+                       border-top:1px solid #ecf0f3;padding-top:10px;margin:6px 0 8px}
+        .tpl-panel-actions{display:flex;gap:8px;margin-top:12px;flex:none;align-items:center}
+        .tpl-save{background:#1A67A3;color:#fff;border:none;border-radius:4px;padding:8px 18px;font-weight:600;cursor:pointer;font-size:13px}
+        .tpl-save:hover{background:#155a8f}
+        .tpl-save[disabled]{opacity:.6;cursor:default}
+        .tpl-panel-open-link{font-size:13px}
       </style>
       #{nav}
       <div class="tpl-board" data-start="#{@start.iso8601}" data-days="#{DAYS}">
@@ -293,10 +302,13 @@ class TeamPlannerLiteController < ApplicationController
 
   JS_SOURCE = <<~JS
     (function () {
-      var board = document.querySelector('.tpl-board');
-      if (!board) return;
-      var DAYS = parseInt(board.dataset.days, 10) || 14;
-      var START = board.dataset.start;
+      // Idempotent init + document-level delegation: survives Turbo page
+      // swaps, so drag & drop works identically on project and global boards
+      // no matter how the page was navigated to.
+      if (window.__tplLiteInit) { if (window.__tplLiteAvatars) window.__tplLiteAvatars(); return; }
+      window.__tplLiteInit = true;
+
+      function board() { return document.querySelector('.tpl-board'); }
 
       function addDays(iso, n) {
         var d = new Date(iso + 'T00:00:00Z');
@@ -312,75 +324,101 @@ class TeamPlannerLiteController < ApplicationController
         if (meta) h['X-CSRF-TOKEN'] = meta.content;
         return h;
       }
-      function getWp(id) {
-        return fetch('/api/v3/work_packages/' + id, { credentials: 'same-origin', headers: headers() })
-          .then(function (r) { return r.json(); });
+      function api(path, opts) {
+        return fetch(path, Object.assign({ credentials: 'same-origin', headers: headers() }, opts || {}));
+      }
+      function getJSON(path) {
+        return api(path).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        });
+      }
+      function errMsg(err, res) {
+        var msgs = [];
+        if (err) {
+          if (err._embedded && err._embedded.errors) {
+            err._embedded.errors.forEach(function (e2) { if (e2.message) msgs.push(e2.message); });
+          }
+          if (!msgs.length && err.message) msgs.push(err.message);
+        }
+        return msgs.join('; ') || ('HTTP ' + (res ? res.status : '?'));
       }
       async function patchWp(id, body) {
-        var res = await fetch('/api/v3/work_packages/' + id, {
-          method: 'PATCH', credentials: 'same-origin', headers: headers(), body: JSON.stringify(body)
-        });
-        if (res.ok) { location.reload(); }
-        else {
-          var err = await res.json().catch(function () { return {}; });
-          alert('Update failed: ' + (err.message || res.status));
-        }
+        var res = await api('/api/v3/work_packages/' + id, { method: 'PATCH', body: JSON.stringify(body) });
+        if (res.ok) { location.reload(); return true; }
+        var err = await res.json().catch(function () { return null; });
+        alert('Update failed: ' + errMsg(err, res));
+        return false;
       }
       function isMilestone(wp) { return Object.prototype.hasOwnProperty.call(wp, 'date'); }
 
-      // --- drag & drop: reassign (row) + reschedule (day within the grid) ---
+      // --- drag & drop (delegated): reassign (row) + reschedule (day) ---
+      var overRow = null;
+      function clearOver() { if (overRow) { overRow.classList.remove('tpl-over'); overRow = null; } }
       document.addEventListener('dragstart', function (e) {
         var c = e.target.closest && e.target.closest('[data-wp]');
         if (c) e.dataTransfer.setData('text/wp', c.dataset.wp);
       });
-      document.querySelectorAll('.tpl-row').forEach(function (row) {
-        row.addEventListener('dragover', function (e) { e.preventDefault(); row.classList.add('tpl-over'); });
-        row.addEventListener('dragleave', function () { row.classList.remove('tpl-over'); });
-        row.addEventListener('drop', async function (e) {
-          e.preventDefault();
-          row.classList.remove('tpl-over');
-          var id = e.dataTransfer.getData('text/wp');
-          if (!id) return;
-          var dayIdx = null;
-          var grid = row.querySelector('.tpl-grid');
-          if (grid) {
-            var r = grid.getBoundingClientRect();
-            if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-              dayIdx = Math.min(DAYS - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * DAYS)));
+      document.addEventListener('dragover', function (e) {
+        var row = e.target.closest && e.target.closest('.tpl-row');
+        if (!row) return;
+        e.preventDefault();
+        if (overRow !== row) { clearOver(); overRow = row; row.classList.add('tpl-over'); }
+      });
+      document.addEventListener('dragend', clearOver);
+      document.addEventListener('drop', async function (e) {
+        var row = e.target.closest && e.target.closest('.tpl-row');
+        if (!row) return;
+        e.preventDefault();
+        clearOver();
+        var id = e.dataTransfer.getData('text/wp');
+        if (!id) return;
+        var b = board();
+        var DAYS = b ? (parseInt(b.dataset.days, 10) || 14) : 14;
+        var START = b ? b.dataset.start : null;
+        var dayIdx = null;
+        var grid = row.querySelector('.tpl-grid');
+        if (grid && START) {
+          var r = grid.getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+            dayIdx = Math.min(DAYS - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * DAYS)));
+          }
+        }
+        try {
+          var wp = await getJSON('/api/v3/work_packages/' + id);
+          var body = { lockVersion: wp.lockVersion,
+                       _links: { assignee: { href: row.dataset.uhref || null } } };
+          if (dayIdx !== null) {
+            var day = addDays(START, dayIdx);
+            if (isMilestone(wp)) {
+              body.date = day;
+            } else {
+              var dur = (wp.startDate && wp.dueDate) ? diffDays(wp.startDate, wp.dueDate) : 0;
+              body.startDate = day;
+              body.dueDate = addDays(day, dur);
             }
           }
-          try {
-            var wp = await getWp(id);
-            var body = { lockVersion: wp.lockVersion,
-                         _links: { assignee: { href: row.dataset.uhref || null } } };
-            if (dayIdx !== null) {
-              var day = addDays(START, dayIdx);
-              if (isMilestone(wp)) {
-                body.date = day;
-              } else {
-                var dur = (wp.startDate && wp.dueDate) ? diffDays(wp.startDate, wp.dueDate) : 0;
-                body.startDate = day;
-                body.dueDate = addDays(day, dur);
-              }
-            }
-            await patchWp(id, body);
-          } catch (ex) { alert('Update failed: ' + ex); }
-        });
+          await patchWp(id, body);
+        } catch (ex) { alert('Update failed: ' + ex); }
       });
 
-      // --- detail side panel (click a card/chip; stays on the board) ---
+      // --- editable detail side panel ---
       var backdrop = null, panel = null;
       function closePanel() {
         if (panel) { panel.remove(); panel = null; }
         if (backdrop) { backdrop.remove(); backdrop = null; }
       }
-      function esc(s) {
-        var d = document.createElement('span');
-        d.textContent = s == null ? '' : String(s);
-        return d.innerHTML;
+      function el(tag, cls, text) {
+        var n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text != null) n.textContent = text;
+        return n;
       }
       function linkTitle(wp, rel) {
         return (wp._links && wp._links[rel] && wp._links[rel].title) || '-';
+      }
+      function linkHref(wp, rel) {
+        return (wp._links && wp._links[rel] && wp._links[rel].href) || '';
       }
       function hoursOf(iso) {
         if (!iso) return null;
@@ -389,35 +427,124 @@ class TeamPlannerLiteController < ApplicationController
         var h = (parseInt(m[1] || 0, 10) * 24) + parseFloat(m[2] || 0);
         return h > 0 ? h : null;
       }
+      function buildSelect(options, currentHref, allowBlank) {
+        var sel = el('select');
+        if (allowBlank) sel.appendChild(new Option('-', ''));
+        var found = false;
+        options.forEach(function (o) {
+          var href = o._links && o._links.self ? o._links.self.href : '';
+          var opt = new Option(o.name, href, false, href === currentHref);
+          if (href === currentHref) found = true;
+          sel.appendChild(opt);
+        });
+        if (currentHref && !found) {
+          sel.appendChild(new Option('(current)', currentHref, false, true));
+        }
+        return sel;
+      }
+      function metaPair(grid, label, node) {
+        grid.appendChild(el('div', 'k', label));
+        var v = el('div', 'v');
+        if (typeof node === 'string') { v.textContent = node; } else { v.appendChild(node); }
+        grid.appendChild(v);
+      }
       async function openPanel(id) {
         closePanel();
-        var wp = await getWp(id);
-        function metaRow(k, v) { return '<div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div>'; }
-        var dates = isMilestone(wp) ? esc(wp.date || '-')
-                  : esc(wp.startDate || '?') + ' &rarr; ' + esc(wp.dueDate || '?');
-        var hrs = hoursOf(wp.estimatedTime);
-        backdrop = document.createElement('div');
-        backdrop.className = 'tpl-backdrop';
+        var wp;
+        try { wp = await getJSON('/api/v3/work_packages/' + id); }
+        catch (ex) { alert('Could not load work package: ' + ex); return; }
+        var projId = (linkHref(wp, 'project').match(/\\/(\\d+)$/) || [])[1];
+        var lists = await Promise.all([
+          getJSON('/api/v3/statuses').catch(function () { return null; }),
+          getJSON('/api/v3/priorities').catch(function () { return null; }),
+          projId ? getJSON('/api/v3/projects/' + projId + '/available_assignees').catch(function () { return null; }) : Promise.resolve(null)
+        ]);
+        var statuses = lists[0] ? lists[0]._embedded.elements : [];
+        var priorities = lists[1] ? lists[1]._embedded.elements : [];
+        var assignees = lists[2] ? lists[2]._embedded.elements : [];
+
+        backdrop = el('div', 'tpl-backdrop');
         backdrop.addEventListener('click', closePanel);
-        panel = document.createElement('div');
-        panel.className = 'tpl-panel';
-        panel.innerHTML =
-          '<div class="tpl-panel-head">' +
-            '<span class="tpl-panel-id">' + esc(linkTitle(wp, 'type')) + ' #' + esc(wp.id) + '</span>' +
-            '<button type="button" class="tpl-panel-close" title="Close">&times;</button></div>' +
-          '<h2 class="tpl-panel-subject">' + esc(wp.subject) + '</h2>' +
-          '<div class="tpl-panel-meta">' +
-            metaRow('Project', linkTitle(wp, 'project')) +
-            metaRow('Status', linkTitle(wp, 'status')) +
-            metaRow('Assignee', linkTitle(wp, 'assignee')) +
-            metaRow('Priority', linkTitle(wp, 'priority')) +
-            '<div class="k">Dates</div><div class="v">' + dates + '</div>' +
-            (hrs ? metaRow('Estimated', hrs + 'h') : '') +
-            (wp.percentageDone != null ? metaRow('% done', wp.percentageDone + '%') : '') +
-          '</div>' +
-          '<div class="tpl-panel-desc">' + ((wp.description && wp.description.html) || '<i>No description</i>') + '</div>' +
-          '<a class="button tpl-panel-open" href="/work_packages/' + esc(wp.id) + '">Open full view &rarr;</a>';
-        panel.querySelector('.tpl-panel-close').addEventListener('click', closePanel);
+        panel = el('div', 'tpl-panel');
+
+        var head = el('div', 'tpl-panel-head');
+        head.appendChild(el('span', 'tpl-panel-id', linkTitle(wp, 'type') + ' #' + wp.id + '  -  ' + linkTitle(wp, 'project')));
+        var closeBtn = el('button', 'tpl-panel-close', '\\u00d7');
+        closeBtn.type = 'button';
+        closeBtn.addEventListener('click', closePanel);
+        head.appendChild(closeBtn);
+        panel.appendChild(head);
+
+        var bodyDiv = el('div', 'tpl-panel-body');
+
+        var subj = el('input', 'tpl-subject-input');
+        subj.type = 'text';
+        subj.value = wp.subject || '';
+        bodyDiv.appendChild(subj);
+
+        var grid = el('div', 'tpl-panel-meta');
+        var statusSel = buildSelect(statuses, linkHref(wp, 'status'), false);
+        var prioSel = buildSelect(priorities, linkHref(wp, 'priority'), false);
+        var asgSel = buildSelect(assignees, linkHref(wp, 'assignee'), true);
+        metaPair(grid, 'Status', statusSel);
+        metaPair(grid, 'Assignee', asgSel);
+        metaPair(grid, 'Priority', prioSel);
+        var dateIn = null, startIn = null, dueIn = null;
+        if (isMilestone(wp)) {
+          dateIn = el('input'); dateIn.type = 'date'; dateIn.value = wp.date || '';
+          metaPair(grid, 'Date', dateIn);
+        } else {
+          startIn = el('input'); startIn.type = 'date'; startIn.value = wp.startDate || '';
+          dueIn = el('input'); dueIn.type = 'date'; dueIn.value = wp.dueDate || '';
+          metaPair(grid, 'Start date', startIn);
+          metaPair(grid, 'Due date', dueIn);
+        }
+        bodyDiv.appendChild(grid);
+
+        bodyDiv.appendChild(el('div', 'tpl-panel-sec', 'Details'));
+        var ro = el('div', 'tpl-panel-meta');
+        var est = hoursOf(wp.estimatedTime);
+        var spent = hoursOf(wp.spentTime);
+        if (est) metaPair(ro, 'Estimated', est + 'h');
+        if (spent) metaPair(ro, 'Spent time', spent + 'h');
+        if (wp.percentageDone != null) metaPair(ro, '% done', wp.percentageDone + '%');
+        if (linkHref(wp, 'version')) metaPair(ro, 'Version', linkTitle(wp, 'version'));
+        if (linkHref(wp, 'category')) metaPair(ro, 'Category', linkTitle(wp, 'category'));
+        if (linkHref(wp, 'parent')) metaPair(ro, 'Parent', linkTitle(wp, 'parent'));
+        metaPair(ro, 'Author', linkTitle(wp, 'author'));
+        if (wp.createdAt) metaPair(ro, 'Created', wp.createdAt.slice(0, 10));
+        if (wp.updatedAt) metaPair(ro, 'Updated', wp.updatedAt.slice(0, 10));
+        bodyDiv.appendChild(ro);
+
+        bodyDiv.appendChild(el('div', 'tpl-panel-sec', 'Description (markdown)'));
+        var desc = el('textarea');
+        desc.value = (wp.description && wp.description.raw) || '';
+        bodyDiv.appendChild(desc);
+        panel.appendChild(bodyDiv);
+
+        var actions = el('div', 'tpl-panel-actions');
+        var save = el('button', 'tpl-save', 'Save');
+        save.type = 'button';
+        save.addEventListener('click', async function () {
+          save.disabled = true;
+          var body = { lockVersion: wp.lockVersion, subject: subj.value,
+                       _links: { status: { href: statusSel.value },
+                                 priority: { href: prioSel.value },
+                                 assignee: { href: asgSel.value || null } } };
+          if (dateIn) { body.date = dateIn.value || null; }
+          else { body.startDate = startIn.value || null; body.dueDate = dueIn.value || null; }
+          var origDesc = (wp.description && wp.description.raw) || '';
+          if (desc.value !== origDesc) body.description = { format: 'markdown', raw: desc.value };
+          var ok = await patchWp(wp.id, body);
+          if (!ok) save.disabled = false;
+        });
+        actions.appendChild(save);
+        var full = el('a', 'button tpl-panel-open-link');
+        full.href = '/work_packages/' + wp.id;
+        full.textContent = 'Open full view';
+        actions.appendChild(full);
+        panel.appendChild(actions);
+
         document.body.appendChild(backdrop);
         document.body.appendChild(panel);
         requestAnimationFrame(function () { panel.classList.add('open'); });
@@ -431,19 +558,23 @@ class TeamPlannerLiteController < ApplicationController
         openPanel(a.dataset.wp);
       });
 
-      // Progressive enhancement: replace initials with real avatars where available.
-      document.querySelectorAll('.tpl-av[data-uid]').forEach(async function (el) {
-        try {
-          var r = await fetch('/api/v3/users/' + el.dataset.uid + '/avatar', { credentials: 'same-origin' });
-          if (r.ok) {
-            var b = await r.blob();
-            if (b.size > 0 && b.type.indexOf('image') === 0) {
-              el.style.backgroundImage = 'url(' + URL.createObjectURL(b) + ')';
-              el.classList.add('has-img');
+      // Progressive enhancement: replace initials with real avatars.
+      window.__tplLiteAvatars = function () {
+        document.querySelectorAll('.tpl-av[data-uid]:not(.has-img)').forEach(async function (av) {
+          try {
+            var r = await api('/api/v3/users/' + av.dataset.uid + '/avatar');
+            if (r.ok) {
+              var bl = await r.blob();
+              if (bl.size > 0 && bl.type.indexOf('image') === 0) {
+                av.style.backgroundImage = 'url(' + URL.createObjectURL(bl) + ')';
+                av.classList.add('has-img');
+              }
             }
-          }
-        } catch (ex) { /* keep initials */ }
-      });
+          } catch (ex) { /* keep initials */ }
+        });
+      };
+      window.__tplLiteAvatars();
+      document.addEventListener('turbo:load', window.__tplLiteAvatars);
     })();
   JS
 end
